@@ -74,6 +74,8 @@ from redis.commands.metadata import (
 )
 from redis.commands.policies import AsyncStaticPolicyResolver
 from redis.commands.search.aggregation import AggregateRequest
+from redis.commands.search.field import TextField
+from redis.commands.search.index_definition import IndexDefinition
 from redis.commands.search.query import Query
 from redis.crc import REDIS_CLUSTER_HASH_SLOTS, key_slot
 from redis.credentials import StreamingCredentialProvider
@@ -11914,6 +11916,33 @@ class TestClusterConnectionErrorHandling:
 @pytest.mark.onlycluster
 class TestClusterPipeline:
     """Tests for the ClusterPipeline class."""
+
+    async def test_search_executes_in_pipeline(self, r):
+        index = r.ft("pipeidx")
+        await index.create_index(
+            (TextField("txt"),), definition=IndexDefinition(prefix=["pipedoc:"])
+        )
+        try:
+            for i in range(20):
+                await r.hset(f"pipedoc:{i}", mapping={"txt": "foo bar"})
+            for _ in range(50):
+                direct = await index.search(Query("foo"))
+                if "pipedoc:" in str(getattr(direct, "docs", direct)):
+                    break
+                await asyncio.sleep(0.1)
+            pipe = r.pipeline()
+            pipe.set("a", 1)
+            await pipe.ft("pipeidx").search(Query("foo"))
+            await pipe.ft("pipeidx").info()
+            pipe.get("a")
+            res = await pipe.execute()
+            assert len(res) == 4
+            assert res[3] in ("1", b"1")
+            assert "pipedoc:" in str(res[1])
+            assert "bar" in str(res[1])
+            assert "pipeidx" in str(res[2])
+        finally:
+            await index.dropindex()
 
     async def test_search_commands_are_queued(self, r: RedisCluster) -> None:
         pipe = r.pipeline()
